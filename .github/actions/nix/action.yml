@@ -1,0 +1,40 @@
+name: Nix
+description: Install Nix, with KVM, and take the compiled libraries from the last run, or compile and keep them.
+inputs:
+  libraries:
+    description: Which ones, such as .#default.libraries. Empty for none.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+    # Only these. The whole store is up to 2.7 GB, which takes as long to unpack
+    # as to download from cache.nixos.org, and its database has to fit the installed Nix.
+    - if: inputs.libraries != ''
+      id: libraries
+      shell: bash
+      env:
+        LIBRARIES: ${{ inputs.libraries }}
+      run: |
+        path=$(nix eval --raw "$LIBRARIES")
+        # Named after what they are made of: the hash in /nix/store/<hash>-<name>.
+        echo "path=$path" >> "$GITHUB_OUTPUT"
+        echo "key=libraries-${path:11:32}" >> "$GITHUB_OUTPUT"
+    - if: inputs.libraries != ''
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/libraries
+        key: ${{ steps.libraries.outputs.key }}
+    - if: inputs.libraries != '' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        LIBRARIES: ${{ inputs.libraries }}
+      run: |
+        nix build --no-link --print-build-logs "$LIBRARIES"
+        nix copy --to "file://$HOME/libraries?compression=none" "$LIBRARIES"
+    - if: inputs.libraries != '' && steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        STORE_PATH: ${{ steps.libraries.outputs.path }}
+      run: sudo "$(command -v nix)" copy --no-check-sigs --from "file://$HOME/libraries" "$STORE_PATH"

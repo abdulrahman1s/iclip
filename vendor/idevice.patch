@@ -1,0 +1,291 @@
+Remember who the device is when pairing, and make it prove that on every later
+connection. Upstream (b907d78) checks neither, so anyone on the network who knows
+the device could pose as it. tests/phone_identity.rs covers this.
+
+diff --git a/idevice/src/remote_pairing/errors.rs b/idevice/src/remote_pairing/errors.rs
+index a7dd00b..05f9657 100644
+--- a/idevice/src/remote_pairing/errors.rs
++++ b/idevice/src/remote_pairing/errors.rs
+@@ -8,6 +8,8 @@ pub enum RemotePairingError {
+     UnknownTlv(u8),
+     #[error("Malformed TLV")]
+     MalformedTlv,
++    #[error("the device did not prove its identity: {0}")]
++    PeerNotAuthenticated(String),
+     #[error("Pairing rejected: {0}")]
+     PairingRejected(String),
+     #[cfg(feature = "remote_pairing")]
+@@ -34,6 +36,7 @@ impl RemotePairingError {
+             Self::SrpAuthFailed => 6,
+             #[cfg(feature = "remote_pairing")]
+             Self::ChachaEncryption(_) => 7,
++            Self::PeerNotAuthenticated(_) => 8,
+         }
+     }
+ }
+diff --git a/idevice/src/remote_pairing/mod.rs b/idevice/src/remote_pairing/mod.rs
+index ae015ed..3b7ffcd 100644
+--- a/idevice/src/remote_pairing/mod.rs
++++ b/idevice/src/remote_pairing/mod.rs
+@@ -23,6 +23,7 @@ pub mod errors;
+ mod lockdown;
+ mod opack;
+ mod peer_device;
++mod peer_identity;
+ mod responder;
+ mod rp_pairing_file;
+ mod socket;
+@@ -33,6 +34,7 @@ pub mod tunnel;
+ // export
+ pub use lockdown::RemotePairingLockdownService;
+ pub use peer_device::{PeerDevice, compute_auth_tag};
++pub use peer_identity::PeerIdentity;
+ pub use responder::{PAIRABLE_HOST_SERVICE_TYPE, PairableHost, PairableHostInfo};
+ pub use rp_pairing_file::RpPairingFile;
+ pub use socket::{RpPairingSocket, RpPairingSocketProvider};
+@@ -134,6 +136,12 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
+         &mut self,
+         pairing_file: &mut RpPairingFile,
+     ) -> Result<(), IdeviceError> {
++        let Some(peer) = pairing_file.peer.clone() else {
++            return Err(RemotePairingError::PeerNotAuthenticated(
++                "the pairing has no device identity".into(),
++            )
++            .into());
++        };
+         let x_private_key = EphemeralSecret::random_from_rng(&mut rand::rng());
+         let x_public_key = X25519PublicKey::from(&x_private_key);
+ 
+@@ -215,6 +223,25 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
+         // ChaCha20Poly1305 AEAD cipher
+         let cipher = ChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&okm));
+ 
++        // The device proves its identity before we reveal or send anything.
++        let proof = cipher
++            .decrypt(
++                Nonce::from_slice(b"\x00\x00\x00\x00PV-Msg02"),
++                Payload {
++                    msg: &tlv::collect_component_data(
++                        &data,
++                        tlv::PairingDataComponentType::EncryptedData,
++                    ),
++                    aad: &[],
++                },
++            )
++            .map_err(|_| RemotePairingError::PeerNotAuthenticated("unreadable proof".into()))?;
++        peer.check_pair_verify(
++            &tlv::deserialize_tlv8(&proof)?,
++            device_public_key.as_bytes(),
++            x_public_key.as_bytes(),
++        )?;
++
+         let ed25519_signing_key = &mut pairing_file.e_private_key;
+ 
+         let mut signbuf = Vec::with_capacity(32 + pairing_file.identifier.len() + 32);
+diff --git a/idevice/src/remote_pairing/peer_identity.rs b/idevice/src/remote_pairing/peer_identity.rs
+new file mode 100644
+index 0000000..2579f13
+--- /dev/null
++++ b/idevice/src/remote_pairing/peer_identity.rs
+@@ -0,0 +1,73 @@
++//! The device's long-term identity: learned while pairing, demanded on every
++//! later connection. Without this check whoever answers is taken for the device.
++
++use ed25519_dalek::{Signature, VerifyingKey};
++
++use crate::IdeviceError;
++
++use super::{
++    errors::RemotePairingError,
++    tlv::{self, PairingDataComponentType as Tt},
++};
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct PeerIdentity {
++    pub identifier: Vec<u8>,
++    pub public_key: VerifyingKey,
++}
++
++fn untrusted(why: &str) -> IdeviceError {
++    RemotePairingError::PeerNotAuthenticated(why.into()).into()
++}
++
++impl PeerIdentity {
++    pub fn new(identifier: Vec<u8>, public_key: &[u8]) -> Result<Self, IdeviceError> {
++        let public_key = <&[u8; 32]>::try_from(public_key)
++            .ok()
++            .and_then(|key| VerifyingKey::from_bytes(key).ok())
++            .filter(|key| !key.is_weak())
++            .ok_or_else(|| untrusted("invalid identity key"))?;
++        if identifier.is_empty() {
++            return Err(untrusted("empty identifier"));
++        }
++        Ok(Self {
++            identifier,
++            public_key,
++        })
++    }
++
++    /// The identity in a decrypted pair-setup message, which has to be signed
++    /// with its own key over `session_x || identifier || public key`.
++    pub(super) fn from_pair_setup(
++        entries: &[tlv::TLV8Entry],
++        session_x: &[u8; 32],
++    ) -> Result<Self, IdeviceError> {
++        let key = tlv::collect_component_data(entries, Tt::PublicKey);
++        let peer = Self::new(tlv::collect_component_data(entries, Tt::Identifier), &key)?;
++        peer.check(entries, &[session_x, &peer.identifier, &key])?;
++        Ok(peer)
++    }
++
++    /// Checks the decrypted proof of pair-verify. The signature covers both
++    /// temporary keys, so it is worth nothing in any other connection.
++    pub(super) fn check_pair_verify(
++        &self,
++        entries: &[tlv::TLV8Entry],
++        device_x: &[u8; 32],
++        host_x: &[u8; 32],
++    ) -> Result<(), IdeviceError> {
++        if tlv::collect_component_data(entries, Tt::Identifier) != self.identifier {
++            return Err(untrusted("another device answered"));
++        }
++        self.check(entries, &[device_x, &self.identifier, host_x])
++    }
++
++    fn check(&self, entries: &[tlv::TLV8Entry], signed: &[&[u8]]) -> Result<(), IdeviceError> {
++        let signature = tlv::collect_component_data(entries, Tt::Signature);
++        let signature =
++            Signature::from_slice(&signature).map_err(|_| untrusted("no valid signature"))?;
++        self.public_key
++            .verify_strict(&signed.concat(), &signature)
++            .map_err(|_| untrusted("wrong signature"))
++    }
++}
+diff --git a/idevice/src/remote_pairing/responder.rs b/idevice/src/remote_pairing/responder.rs
+index 6e3b2ba..8b160f0 100644
+--- a/idevice/src/remote_pairing/responder.rs
++++ b/idevice/src/remote_pairing/responder.rs
+@@ -384,6 +384,11 @@ impl<R: super::RpPairingSocketProvider> PairableHost<R> {
+         let device_tlv = tlv::deserialize_tlv8(&plaintext)?;
+         debug!("Decrypted device identity TLV: {device_tlv:#?}");
+         let peer_device = peer_device::parse_peer_device_from_tlv(&device_tlv)?;
++        let mut controller_x = [0u8; 32];
++        Hkdf::<Sha512>::new(Some(b"Pair-Setup-Controller-Sign-Salt"), &session_key)
++            .expand(b"Pair-Setup-Controller-Sign-Info", &mut controller_x)
++            .expect("HKDF expand failed");
++        let peer = super::PeerIdentity::from_pair_setup(&device_tlv, &controller_x)?;
+ 
+         // m6
+         debug!("Sending pair-setup M6 (our identity)");
+@@ -408,6 +413,7 @@ impl<R: super::RpPairingSocketProvider> PairableHost<R> {
+         // Store the device's altIRK so we can validate its future
+         // `_remotepairing._tcp` advertisements.
+         pairing_file.alt_irk = Some(peer_device.alt_irk.clone());
++        pairing_file.peer = Some(peer);
+         self.encryption_key = session_key;
+         self.paired_peer_device = Some(peer_device.clone());
+ 
+diff --git a/idevice/src/remote_pairing/rp_pairing_file.rs b/idevice/src/remote_pairing/rp_pairing_file.rs
+index 84c9247..4168ad8 100644
+--- a/idevice/src/remote_pairing/rp_pairing_file.rs
++++ b/idevice/src/remote_pairing/rp_pairing_file.rs
+@@ -7,16 +7,21 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
+ use plist::Dictionary;
+ use plist_macro::plist_to_xml_bytes;
+ use serde::de::Error;
+-use tracing::{debug, warn};
++use tracing::warn;
+ 
+ use crate::IdeviceError;
+ 
++use super::peer_identity::PeerIdentity;
++
+ #[derive(Clone)]
+ pub struct RpPairingFile {
+     pub e_private_key: SigningKey,
+     pub e_public_key: VerifyingKey,
+     pub identifier: String,
+     pub alt_irk: Option<Vec<u8>>,
++    /// Who the device proved to be while pairing. Without it no later
++    /// connection can be trusted, so pair-verify refuses to run.
++    pub peer: Option<PeerIdentity>,
+ }
+ 
+ impl RpPairingFile {
+@@ -53,6 +58,7 @@ impl RpPairingFile {
+             e_public_key: ed25519_public_key,
+             identifier,
+             alt_irk: None,
++            peer: None,
+         }
+     }
+ 
+@@ -62,6 +68,7 @@ impl RpPairingFile {
+         self.e_public_key = ed25519_public_key;
+         self.e_private_key = ed25519_private_key;
+         self.alt_irk = None;
++        self.peer = None;
+     }
+ 
+     /// Serialize to XML plist bytes.
+@@ -82,13 +89,22 @@ impl RpPairingFile {
+         if let Some(irk) = &self.alt_irk {
+             dict.insert("alt_irk".into(), plist::Value::Data(irk.clone()));
+         }
++        if let Some(peer) = &self.peer {
++            dict.insert(
++                "peer_identifier".into(),
++                plist::Value::Data(peer.identifier.clone()),
++            );
++            dict.insert(
++                "peer_public_key".into(),
++                plist::Value::Data(peer.public_key.to_bytes().to_vec()),
++            );
++        }
+         plist_to_xml_bytes(&dict)
+     }
+ 
+     /// Parse from plist bytes (XML or binary).
+     pub fn from_bytes(bytes: &[u8]) -> Result<Self, IdeviceError> {
+         let mut p: Dictionary = plist::from_bytes(bytes)?;
+-        debug!("Read dictionary for rppairingfile: {p:#?}");
+ 
+         let public_key = match p
+             .remove("public_key")
+@@ -137,11 +153,20 @@ impl RpPairingFile {
+             }
+         };
+ 
++        let peer = match (
++            p.remove("peer_identifier").and_then(|x| x.into_data()),
++            p.remove("peer_public_key").and_then(|x| x.into_data()),
++        ) {
++            (Some(identifier), Some(key)) => Some(PeerIdentity::new(identifier, &key)?),
++            _ => None,
++        };
++
+         Ok(Self {
+             e_private_key: private_key,
+             e_public_key: public_key,
+             identifier,
+             alt_irk,
++            peer,
+         })
+     }
+ 
+diff --git a/idevice/src/remote_pairing/tls_psk.rs b/idevice/src/remote_pairing/tls_psk.rs
+index 9b7360c..ecb7f32 100644
+--- a/idevice/src/remote_pairing/tls_psk.rs
++++ b/idevice/src/remote_pairing/tls_psk.rs
+@@ -259,7 +259,10 @@ fn decrypt_record(
+ 
+     // Remove PKCS#7 padding: last byte is pad_value, remove (pad_value+1) bytes
+     let pad_value = *decrypted.last().unwrap() as usize;
+-    let content_len = decrypted.len() - (pad_value + 1);
++    let content_len = decrypted
++        .len()
++        .checked_sub(pad_value + 1)
++        .ok_or_else(|| IdeviceError::InternalError("Bad TLS padding".into()))?;
+     let mac_len = keys.suite.mac_key_len();
+     if content_len < mac_len {
+         return Err(IdeviceError::InternalError(

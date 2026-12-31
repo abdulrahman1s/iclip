@@ -1,0 +1,40 @@
+[package]
+name = "iclip"
+version = "0.0.0"
+edition = "2024"
+description = "Shares the clipboard between an iPhone and a Linux desktop, over your own network"
+repository = "https://github.com/abdulrahman1s/iclip"
+license = "MIT"
+publish = false # to crates.io
+
+[dependencies]
+anyhow = "1"
+# Upstream with vendor/idevice.patch, which makes the phone prove who it is.
+idevice = { path = "vendor/idevice", default-features = false, features = [
+    "ring", "remote_pairing", "rsd", "tcp", "tunnel_tcp_stack", "notification_proxy",
+    "mobile_image_mounter", "tss", "cryptexd",
+] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+libheif-rs = { version = "2", default-features = false, features = ["v1_17"] }
+mdns-sd = "0.21"
+plist = "1.8"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+uuid = { version = "1", features = ["v4"] }
+wl-clipboard-rs = "0.9.5"
+
+# The stand-in for a phone in tests/.
+[dev-dependencies]
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+ed25519-dalek = "3"
+hkdf = "0.12"
+idevice-srp = "0.6"
+rand = "0.10"
+serde_json = "1"
+sha2 = "0.10"
+x25519-dalek = "3"
+
+[profile.release]
+lto = true
+strip = true

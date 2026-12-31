@@ -1,0 +1,61 @@
+name: Check
+on:
+  pull_request:
+  workflow_dispatch:
+  # release.yml runs it for main.
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          # The compiler comes from flake.lock.
+          key: cargo-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+      - run: nix fmt -- --ci
+      - run: nix develop --command cargo fmt --check
+      - run: nix develop --command cargo clippy --locked --all-targets -- --deny warnings
+      - run: nix flake check --no-build --all-systems
+
+  nix:
+    name: ${{ matrix.check }} (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Those of flake.nix. `package` runs the tests of the program; `clipboard`
+        # and `pairing` are virtual machines, which GitHub's ARM machines cannot run.
+        check: [package, vendor, clipboard, pairing]
+        system: [x86_64-linux]
+        include:
+          - { check: package, system: aarch64-linux }
+    runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix
+        with:
+          libraries: ${{ matrix.check != 'vendor' && '.#default.libraries' || '' }}
+      - run: nix build --no-link --print-build-logs ".#checks.${{ matrix.system }}.${{ matrix.check }}"
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
