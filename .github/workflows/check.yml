@@ -23,6 +23,8 @@ jobs:
             target
           # The compiler comes from flake.lock.
           key: cargo-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          # A release changes the version in Cargo.lock.
+          restore-keys: cargo-
       - run: nix fmt -- --ci
       - run: nix develop --command cargo fmt --check
       - run: nix develop --command cargo clippy --locked --all-targets -- --deny warnings
