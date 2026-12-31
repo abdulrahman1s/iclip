@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::AsyncWrite,
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     sync::watch,
     time::{sleep, timeout},
@@ -113,6 +114,39 @@ async fn share(
     }
     let mut phone = timeout(TRANSFER, Pasteboard::open(tunnel, state.seen.clone())).await??;
     eprintln!("Connected to the phone.");
+    exchange(&mut phone, state, copies, session).await
+}
+
+/// What the exchange needs of the phone's clipboard; the tests have their own.
+trait Phone {
+    fn seen(&self) -> Option<Value>;
+    async fn read(&mut self) -> Result<Option<Clip>>;
+    async fn write(&mut self, clip: &Clip) -> Result<()>;
+    /// Waits for the next copy. Has to be cancel-safe.
+    async fn changed(&mut self) -> Result<()>;
+}
+
+impl Phone for Pasteboard {
+    fn seen(&self) -> Option<Value> {
+        self.seen()
+    }
+    async fn read(&mut self) -> Result<Option<Clip>> {
+        self.read().await
+    }
+    async fn write(&mut self, clip: &Clip) -> Result<()> {
+        self.write(clip).await
+    }
+    async fn changed(&mut self) -> Result<()> {
+        self.changes.changed().await.context("the phone hung up")
+    }
+}
+
+async fn exchange(
+    phone: &mut impl Phone,
+    state: &mut State,
+    copies: &mut watch::Receiver<Option<Clip>>,
+    session: &mut (impl AsyncWrite + Unpin),
+) -> Result<()> {
     let mut look = true;
     loop {
         if copies.has_changed()? {
@@ -139,8 +173,16 @@ async fn share(
         }
         // No regular checks: they would wake a sleeping phone, or lose it.
         look = tokio::select! {
-            changed = copies.changed() => changed.map(|()| false)?,
-            changed = phone.changes.changed() => changed.map(|()| true).context("the phone hung up")?,
+            changed = copies.changed() => {
+                changed?;
+                // Waiting for it counts as having seen it: the next round would skip it.
+                copies.mark_changed();
+                false
+            }
+            changed = phone.changed() => {
+                changed?;
+                true
+            }
         };
     }
 }
@@ -155,6 +197,69 @@ fn for_phone(clip: Clip) -> Option<Clip> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::mpsc;
+
+    /// A phone whose owner copies what arrives in `copied`.
+    struct FakePhone {
+        copied: mpsc::UnboundedReceiver<Clip>,
+        board: Option<Clip>,
+        revision: u32,
+        written: mpsc::UnboundedSender<Clip>,
+    }
+
+    impl Phone for FakePhone {
+        fn seen(&self) -> Option<Value> {
+            Some(self.revision.into())
+        }
+        async fn read(&mut self) -> Result<Option<Clip>> {
+            Ok(self.board.take())
+        }
+        async fn write(&mut self, clip: &Clip) -> Result<()> {
+            self.revision += 1;
+            Ok(self.written.send(clip.clone())?)
+        }
+        async fn changed(&mut self) -> Result<()> {
+            self.board = Some(self.copied.recv().await.context("hung up")?);
+            self.revision += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn copies_arrive_while_connected() {
+        let text = |text: &str| Clip::Text(text.into());
+        let soon = Duration::from_secs(5);
+        let (desktop, mut copies) = watch::channel(None);
+        let (owner, copied) = mpsc::unbounded_channel();
+        let (written, mut on_phone) = mpsc::unbounded_channel();
+        let (mut session, mut on_desktop) = tokio::io::duplex(1024);
+        let bridge = tokio::spawn(async move {
+            let mut phone = FakePhone {
+                copied,
+                board: None,
+                revision: 0,
+                written,
+            };
+            let mut state = State::default();
+            exchange(&mut phone, &mut state, &mut copies, &mut session).await
+        });
+        for round in ["one", "two"] {
+            // Until it has nothing to do but wait, as it has most of the time.
+            sleep(Duration::from_millis(50)).await;
+            desktop.send_replace(Some(text(round)));
+            let arrived = timeout(soon, on_phone.recv()).await;
+            assert_eq!(arrived.expect("lost on the way"), Some(text(round)));
+
+            owner.send(text("from the phone")).unwrap();
+            let arrived = timeout(soon, wire::receive(&mut on_desktop)).await;
+            let arrived = arrived.expect("lost on the way").unwrap();
+            assert_eq!(arrived, Some(text("from the phone")));
+        }
+        // Nothing comes back or is sent twice.
+        sleep(Duration::from_millis(50)).await;
+        assert!(on_phone.try_recv().is_err());
+        bridge.abort();
+    }
 
     #[test]
     fn a_copy_that_made_it_is_not_news() {
