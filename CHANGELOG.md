@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1](https://github.com/abdulrahman1s/iclip/compare/v0.1.0...v0.1.1) (2026-12-31)
+
+### Bug Fixes
+
+* send copies from the desktop while the phone is connected ([2f89e43](https://github.com/abdulrahman1s/iclip/commit/2f89e43f6a5178f007c216d962951c465743deb4))
+
 # [0.1.0](https://github.com/abdulrahman1s/iclip/compare/v0.0.0...v0.1.0) (2026-12-31)
 
 ### Features
