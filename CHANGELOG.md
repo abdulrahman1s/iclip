@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2](https://github.com/abdulrahman1s/iclip/compare/v0.1.1...v0.1.2) (2027-01-01)
+
+### Bug Fixes
+
+* send a copied picture file as the picture, not as its path ([13b22c6](https://github.com/abdulrahman1s/iclip/commit/13b22c686acb52941348ef1367000d6294feb494))
+
 ## [0.1.1](https://github.com/abdulrahman1s/iclip/compare/v0.1.0...v0.1.1) (2026-12-31)
 
 ### Bug Fixes

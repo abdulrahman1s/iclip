@@ -1,6 +1,6 @@
 [package]
 name = "iclip"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Shares the clipboard between an iPhone and a Linux desktop, over your own network"
 repository = "https://github.com/abdulrahman1s/iclip"
