@@ -5,8 +5,8 @@
 #                        (own user, holds   text and   (clipboard)
 #                        the key)           images only
 #
-# On disk the key is encrypted by the TPM of this computer. systemd decrypts it
-# for the bridge only.
+# On disk the key is encrypted by the TPM of this computer (see keyProtection for
+# one without). systemd decrypts it for the bridge only.
 { self }:
 {
   config,
@@ -69,6 +69,21 @@ in
       description = "The only addresses that the bridge can reach. The iPhone has to be in one of these networks.";
     };
 
+    keyProtection = lib.mkOption {
+      type = lib.types.enum [
+        "tpm2"
+        "host"
+      ];
+      default = "tpm2";
+      description = ''
+        What encrypts the pairing key on disk, from the next `iclip-setup` on.
+        `tpm2`: the TPM of this computer. `host`, for a computer without one, such
+        as a Mac: a secret in `/var/lib/systemd/credential.secret` that only root
+        can read. Whoever can read the whole disk can then decrypt the key, unless
+        the disk is encrypted.
+      '';
+    };
+
     computerName = lib.mkOption {
       type = lib.types.str;
       default = config.networking.hostName;
@@ -106,7 +121,12 @@ in
     environment.systemPackages = [
       (pkgs.callPackage ./setup.nix {
         inherit program key;
-        inherit (cfg) computerName interface user;
+        inherit (cfg)
+          computerName
+          interface
+          keyProtection
+          user
+          ;
         port = cfg.pairingPort;
         hardening = hardening // localOnly;
       })

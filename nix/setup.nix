@@ -13,6 +13,7 @@
   hardening,
   computerName,
   interface,
+  keyProtection,
   port,
   user,
   key,
@@ -74,8 +75,8 @@ writeShellApplication {
       done
     fi
 
-    # The key goes from the pairing process into the TPM encryption, and never
-    # to a disk. No PCRs: a firmware update must not lose it.
+    # The key goes from the pairing process into the encryption, and never to a
+    # disk in the clear. No PCRs: a firmware update must not lose it.
     trap 'rm -f "$key.new"' EXIT
     umask 077
     systemd-run --quiet --pipe --wait --collect --uid=iclip --gid=iclip \
@@ -84,7 +85,7 @@ writeShellApplication {
       --setenv=ICLIP_INTERFACE="$interface" \
       ${lib.escapeShellArgs properties} \
       ${program} pair \
-      | systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs= --name=pairing - "$key.new"
+      | systemd-creds encrypt --with-key=${keyProtection} ${lib.optionalString (keyProtection == "tpm2") "--tpm2-pcrs="} --name=pairing - "$key.new"
     mv "$key.new" "$key"
 
     since=@$(date +%s)

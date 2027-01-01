@@ -20,7 +20,7 @@ Everything stays in your own network.
 | | |
 | --- | --- |
 | **iPhone** | iOS 27, with Developer Mode on |
-| **Linux** | NixOS on x86 or ARM, with Wayland and a TPM 2.0. [Other distributions](#other-distributions) need work by hand |
+| **Linux** | NixOS on x86 or ARM, with Wayland and a TPM 2.0 (or [`keyProtection`](#without-a-tpm)). [Other distributions](#other-distributions) need work by hand |
 | **macOS** | Has this built in for the iPhone. iclip does not run on it: [see below](#macos) |
 
 The desktop needs the Wayland protocol `ext-data-control` or `wlr-data-control`. niri, Sway, Hyprland
@@ -81,6 +81,7 @@ That is all. `iclip-setup forget` deletes the pairing again.
 | --- | --- |
 | `networks` | The only addresses that the bridge may reach. Default: all private IPv4 networks. Yours alone is tighter: `[ "192.168.1.0/24" ]` |
 | `computerName` | The name on the iPhone while pairing. Default: the host name |
+| `keyProtection` | What encrypts the key on disk: `"tpm2"` (default) or `"host"`, [without a TPM](#without-a-tpm) |
 | `openFirewall` | Opens the two ports it needs, on `interface` only. Default: `true` |
 | `pairingPort` | Default: 49217 |
 | `developerImage`, `package` | To use your own |
@@ -88,6 +89,13 @@ That is all. `iclip-setup forget` deletes the pairing again.
 If your system forgets its files at each boot, keep `/var/lib/iclip`.
 
 </details>
+
+### Without a TPM
+
+`services.iclip.keyProtection = "host";` encrypts the key with a secret of the system,
+`/var/lib/systemd/credential.secret`, which only root can read. It is weaker: whoever can read the whole
+disk, also from another operating system on the same computer, can decrypt the key, unless the disk is
+encrypted. If your system forgets its files at each boot, keep that file too.
 
 ### Other distributions
 
@@ -106,7 +114,7 @@ A Mac needs nothing from here to share with an iPhone. Apple's
 | iPhone and Mac | Universal Clipboard, built in |
 | iPhone and Linux | **iclip** |
 | Mac and Linux | Not supported. iclip talks to iPhones only |
-| A Mac that runs Linux | Not tested. The module needs a TPM 2.0, which Macs do not have |
+| A Mac that runs Linux | Not tested. Macs have no TPM: see [without a TPM](#without-a-tpm) |
 
 ## Good to know
 
@@ -127,7 +135,7 @@ flowchart LR
 ```
 
 - **Your programs cannot read the key.** It belongs to another user. On the disk it is encrypted by the
-  TPM, which makes a copy of it useless on another computer.
+  TPM, which makes a copy of it useless on another computer ([without a TPM](#without-a-tpm), less than that).
 - **The bridge can do little else.** It has no privileges, cannot see your files, and cannot reach the internet.
 - **The iPhone proves who it is** at each connection. An impostor is refused before it learns anything.
 - **Pairing needs the PIN**, and is only possible while `iclip-setup` runs.
