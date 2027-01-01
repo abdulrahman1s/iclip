@@ -15,8 +15,10 @@ idevice = { path = "vendor/idevice", default-features = false, features = [
     "mobile_image_mounter", "tss", "cryptexd",
 ] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+libc = "0.2"
 libheif-rs = { version = "2", default-features = false, features = ["v1_17"] }
 mdns-sd = "0.21"
+percent-encoding = "2"
 plist = "1.8"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }

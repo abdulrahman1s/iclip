@@ -111,7 +111,8 @@ A Mac needs nothing from here to share with an iPhone. Apple's
 ## Good to know
 
 - **A locked iPhone sleeps** and rarely answers. The newest copy waits, and arrives once it wakes up.
-- **Files and formatted text** are not shared.
+- **Files and formatted text** are not shared, except pictures: copying a picture file sends the picture.
+  If you copy several, only the first one is sent.
 - **Very large photos** are scaled down until they fit.
 
 ## Security

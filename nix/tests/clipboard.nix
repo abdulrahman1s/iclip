@@ -70,5 +70,15 @@ pkgs.testers.runNixOSTest {
         alice("head -c 3000000 /dev/zero | tr \\\\0 x | wl-copy")
         sent(2)
         assert computer.succeed("stat -c %s /tmp/got-2").strip() == "3000001"
+
+    with subtest("a copied picture file is sent as the picture"):
+        alice("printf not-really-a-picture > \"/tmp/a b.png\"")
+        alice("printf \"file:///tmp/a%%20b.png\\r\\n\" | wl-copy -t text/uri-list")
+        assert sent(3) == "Inot-really-a-picture", sent(3)
+
+    with subtest("nothing is sent for other files"):
+        alice("printf file:///etc/hostname | wl-copy -t text/uri-list")
+        computer.sleep(2)
+        computer.fail("test -e /tmp/got-4")
   '';
 }
